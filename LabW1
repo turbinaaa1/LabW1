@@ -1,0 +1,258 @@
+import pandas as pd
+import numpy as np
+from sklearn.model_selection import train_test_split
+from sklearn.preprocessing import StandardScaler
+from sklearn.metrics import classification_report, confusion_matrix, roc_auc_score
+import xgboost as xgb
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.utils import resample
+
+# Генерация синтетических данных, имитирующих сенсорные показания
+np.random.seed(42)
+n_samples = 10000
+
+data = {
+    'temperature': np.random.normal(75, 15, n_samples),
+    'vibration': np.random.normal(5, 2, n_samples),
+    'pressure': np.random.normal(100, 20, n_samples),
+    'rotation_speed': np.random.normal(3000, 500, n_samples),
+    'power_consumption': np.random.normal(150, 30, n_samples),
+    'operating_hours': np.random.exponential(500, n_samples)
+}
+
+df = pd.DataFrame(data)
+
+# Создание целевой переменной с дисбалансом (5% отказов)
+failure_conditions = (
+    (df['temperature'] > 95) | 
+    (df['vibration'] > 8) | 
+    (df['pressure'] < 70) |
+    (df['rotation_speed'] < 2000)
+)
+
+df['failure'] = failure_conditions.astype(int)
+
+# Искусственное создание дисбаланса
+failure_indices = df[df['failure'] == 1].index
+non_failure_indices = df[df['failure'] == 0].index
+
+# Оставляем только 5% отказов для создания дисбаланса
+selected_failures = np.random.choice(failure_indices, 
+                                   size=int(len(failure_indices) * 0.3), 
+                                   replace=False)
+df_balanced = df.loc[non_failure_indices.union(selected_failures)]
+
+print("Распределение классов:")
+print(df_balanced['failure'].value_counts())
+print(f"Доля отказов: {df_balanced['failure'].mean():.3f}")
+
+3. Feature Engineering и обработка дисбаланса
+# Создание новых признаков
+df_balanced['temp_vibration_ratio'] = df_balanced['temperature'] / (df_balanced['vibration'] + 1)
+df_balanced['pressure_speed_ratio'] = df_balanced['pressure'] / df_balanced['rotation_speed']
+df_balanced['power_efficiency'] = df_balanced['rotation_speed'] / df_balanced['power_consumption']
+
+# Обработка выбросов
+def handle_outliers(df, column):
+    Q1 = df[column].quantile(0.25)
+    Q3 = df[column].quantile(0.75)
+    IQR = Q3 - Q1
+    lower = Q1 - 1.5 * IQR
+    upper = Q3 + 1.5 * IQR
+    df[column] = np.clip(df[column], lower, upper)
+    return df
+
+for col in ['temperature', 'vibration', 'pressure', 'rotation_speed']:
+    df_balanced = handle_outliers(df_balanced, col)
+
+# Балансировка данных с помощью SMOTE
+from imblearn.over_sampling import SMOTE
+
+# Подготовка признаков и целевой переменной
+features = ['temperature', 'vibration', 'pressure', 'rotation_speed', 
+           'power_consumption', 'operating_hours', 'temp_vibration_ratio',
+           'pressure_speed_ratio', 'power_efficiency']
+
+X = df_balanced[features]
+y = df_balanced['failure']
+
+# Применение SMOTE
+smote = SMOTE(random_state=42)
+X_balanced, y_balanced = smote.fit_resample(X, y)
+
+print("Распределение после балансировки:")
+print(pd.Series(y_balanced).value_counts())
+
+4. Разработка и оптимизация модели
+
+# Разделение на train/test
+X_train, X_test, y_train, y_test = train_test_split(
+    X_balanced, y_balanced, test_size=0.2, random_state=42, stratify=y_balanced
+)
+
+# Масштабирование признаков
+scaler = StandardScaler()
+X_train_scaled = scaler.fit_transform(X_train)
+X_test_scaled = scaler.transform(X_test)
+
+# Базовая модель XGBoost
+base_model = xgb.XGBClassifier(
+    random_state=42,
+    eval_metric='logloss'
+)
+
+base_model.fit(X_train_scaled, y_train)
+y_pred_base = base_model.predict(X_test_scaled)
+
+print("Базовая модель:")
+print(classification_report(y_test, y_pred_base))
+
+Оптимизация гиперпараметров:
+
+from sklearn.model_selection import RandomizedSearchCV
+
+# Параметры для оптимизации
+param_dist = {
+    'n_estimators': [100, 200, 300, 500],
+    'max_depth': [3, 4, 5, 6, 7],
+    'learning_rate': [0.01, 0.05, 0.1, 0.15, 0.2],
+    'subsample': [0.8, 0.9, 1.0],
+    'colsample_bytree': [0.8, 0.9, 1.0],
+    'gamma': [0, 0.1, 0.2, 0.3],
+    'reg_alpha': [0, 0.1, 0.5, 1],
+    'reg_lambda': [1, 1.5, 2, 3]
+}
+
+# Randomized Search
+xgb_model = xgb.XGBClassifier(random_state=42, eval_metric='logloss')
+random_search = RandomizedSearchCV(
+    estimator=xgb_model,
+    param_distributions=param_dist,
+    n_iter=50,
+    cv=5,
+    scoring='f1',
+    n_jobs=-1,
+    random_state=42
+)
+
+random_search.fit(X_train_scaled, y_train)
+
+# Лучшие параметры
+print("Лучшие параметры:")
+print(random_search.best_params_)
+
+# Обучение финальной модели
+best_xgb = random_search.best_estimator_
+y_pred_optimized = best_xgb.predict(X_test_scaled)
+y_pred_proba = best_xgb.predict_proba(X_test_scaled)[:, 1]
+
+5. Комплексная оценка качества
+
+from sklearn.metrics import precision_recall_curve, auc
+
+def comprehensive_evaluation(y_true, y_pred, y_pred_proba):
+    # Основные метрики
+    print(classification_report(y_true, y_pred))
+    
+    # ROC-AUC
+    roc_auc = roc_auc_score(y_true, y_pred_proba)
+    print(f"ROC-AUC: {roc_auc:.4f}")
+    
+    # Precision-Recall AUC
+    precision, recall, _ = precision_recall_curve(y_true, y_pred_proba)
+    pr_auc = auc(recall, precision)
+    print(f"PR-AUC: {pr_auc:.4f}")
+    
+    # Матрица ошибок
+    plt.figure(figsize=(15, 5))
+    
+    plt.subplot(1, 3, 1)
+    cm = confusion_matrix(y_true, y_pred)
+    sns.heatmap(cm, annot=True, fmt='d', cmap='Blues')
+    plt.title('Confusion Matrix')
+    
+    # Кривая Precision-Recall
+    plt.subplot(1, 3, 2)
+    plt.plot(recall, precision, marker='.')
+    plt.xlabel('Recall')
+    plt.ylabel('Precision')
+    plt.title(f'Precision-Recall Curve (AUC = {pr_auc:.3f})')
+    
+    # Важность признаков
+    plt.subplot(1, 3, 3)
+    feature_importance = best_xgb.feature_importances_
+    indices = np.argsort(feature_importance)[::-1]
+    plt.barh(range(len(indices)), feature_importance[indices])
+    plt.yticks(range(len(indices)), [features[i] for i in indices])
+    plt.title('Feature Importance')
+    
+    plt.tight_layout()
+    plt.show()
+
+print("Оптимизированная модель:")
+comprehensive_evaluation(y_test, y_pred_optimized, y_pred_proba)
+
+6. Интерпретируемость моделей (SHAP)
+
+import shap
+
+# SHAP анализ
+explainer = shap.TreeExplainer(best_xgb)
+shap_values = explainer.shap_values(X_test_scaled)
+
+# Summary plot
+plt.figure(figsize=(10, 8))
+shap.summary_plot(shap_values, X_test_scaled, feature_names=features, show=False)
+plt.title('SHAP Summary Plot')
+plt.tight_layout()
+plt.show()
+
+# Force plot для конкретного примера
+plt.figure(figsize=(12, 6))
+shap.force_plot(explainer.expected_value, shap_values[0,:], 
+                X_test_scaled[0,:], feature_names=features, matplotlib=True)
+plt.title('SHAP Force Plot для первого примера')
+plt.tight_layout()
+plt.show()
+
+# Анализ конкретных предсказаний
+print("Анализ важности признаков для предсказаний:")
+for i in range(3):
+    print(f"\nПример {i+1}:")
+    print(f"Фактический класс: {y_test.iloc[i]}, Предсказанный: {y_pred_optimized[i]}")
+    print("Топ-3 наиболее влиятельных признака:")
+    feature_contributions = list(zip(features, shap_values[i]))
+    feature_contributions.sort(key=lambda x: abs(x[1]), reverse=True)
+    for feature, contribution in feature_contributions[:3]:
+        print(f"  {feature}: {contribution:.4f}")
+
+7. Сравнение с другими методами
+
+from sklearn.ensemble import RandomForestClassifier
+from lightgbm import LGBMClassifier
+
+# Сравнение с Random Forest и LightGBM
+models = {
+    'XGBoost': best_xgb,
+    'Random Forest': RandomForestClassifier(n_estimators=100, random_state=42),
+    'LightGBM': LGBMClassifier(random_state=42)
+}
+
+results = {}
+for name, model in models.items():
+    if name != 'XGBoost':
+        model.fit(X_train_scaled, y_train)
+    y_pred = model.predict(X_test_scaled)
+    y_proba = model.predict_proba(X_test_scaled)[:, 1]
+    
+    results[name] = {
+        'accuracy': np.mean(y_pred == y_test),
+        'roc_auc': roc_auc_score(y_test, y_proba),
+        'f1': classification_report(y_test, y_pred, output_dict=True)['1']['f1-score']
+    }
+
+# Сводная таблица результатов
+results_df = pd.DataFrame(results).T
+print("\nСравнение методов:")
+print(results_df.round(4))
