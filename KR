@@ -1,0 +1,302 @@
+"""
+Система прогнозирования дорожного трафика
+Разработчик: Турбина А.В.
+Версия: 1.0
+Дата: 20.11.2025
+"""
+
+import numpy as np
+import matplotlib.pyplot as plt
+from sklearn.linear_model import LinearRegression
+from sklearn.metrics import mean_squared_error, r2_score
+from sklearn.model_selection import train_test_split
+import pandas as pd
+import seaborn as sns
+from datetime import datetime, timedelta
+
+class TrafficForecaster:
+    """
+    Класс для прогнозирования дорожного трафика с использованием линейной регрессии
+    """
+    
+    def __init__(self, model_params=None):
+        """
+        Инициализация прогнозировщика трафика
+        
+        Parameters:
+        model_params (dict): параметры модели линейной регрессии
+        """
+        self.model = LinearRegression(**model_params) if model_params else LinearRegression()
+        self.is_trained = False
+        self.training_history = {}
+        
+    def generate_synthetic_traffic_data(self, n_points=1000, start_date='2024-01-01'):
+        """
+        Генерация синтетических данных дорожного трафика
+        
+        Parameters:
+        n_points (int): количество точек данных
+        start_date (str): начальная дата временного ряда
+        
+        Returns:
+        tuple: временные метки и значения трафика
+        """
+        np.random.seed(42)
+        
+        # Создание временного индекса
+        start = datetime.strptime(start_date, '%Y-%m-%d')
+        dates = [start + timedelta(hours=i) for i in range(n_points)]
+        
+        # Базовые компоненты временного ряда
+        t = np.arange(n_points)
+        
+        # Суточные колебания (пики в часы пик)
+        daily_pattern = (
+            30 * np.sin(2 * np.pi * (t % 24) / 24) +           # Утренний пик
+            25 * np.sin(2 * np.pi * (t % 24 - 8) / 24) +       # Вечерний пик
+            15 * np.sin(2 * np.pi * (t % 24 - 13) / 24)        # Обеденный спад
+        )
+        
+        # Недельные колебания (выходные vs рабочие дни)
+        weekly_pattern = 20 * np.sin(2 * np.pi * (t % 168) / 168)
+        
+        # Долгосрочный тренд (постепенный рост трафика)
+        trend = 0.05 * t
+        
+        # Случайный шум
+        noise = np.random.normal(0, 8, n_points)
+        
+        # Комбинирование компонентов
+        traffic = daily_pattern + weekly_pattern + trend + noise + 100
+        
+        return dates, traffic
+    
+    def prepare_features(self, traffic, window_size=10):
+        """
+        Подготовка признаков для обучения модели
+        
+        Parameters:
+        traffic (array): временной ряд трафика
+        window_size (int): размер окна для создания признаков
+        
+        Returns:
+        tuple: матрица признаков и вектор целевых значений
+        """
+        X, y = [], []
+        for i in range(len(traffic) - window_size):
+            # Признаки: предыдущие значения трафика
+            X.append(traffic[i:i + window_size])
+            # Целевая переменная: следующее значение
+            y.append(traffic[i + window_size])
+        
+        return np.array(X), np.array(y)
+    
+    def train(self, test_size=0.2, window_size=10):
+        """
+        Обучение модели прогнозирования трафика
+        
+        Parameters:
+        test_size (float): доля тестовой выборки
+        window_size (int): размер окна для признаков
+        
+        Returns:
+        tuple: тестовые данные и предсказания
+        """
+        print("=== Обучение модели прогнозирования трафика ===")
+        
+        # Генерация данных
+        dates, traffic = self.generate_synthetic_traffic_data(2000)
+        print(f"Сгенерировано {len(traffic)} точек данных")
+        
+        # Подготовка признаков
+        X, y = self.prepare_features(traffic, window_size)
+        print(f"Размерность признаков: {X.shape}")
+        
+        # Разделение на обучающую и тестовую выборки
+        X_train, X_test, y_train, y_test = train_test_split(
+            X, y, test_size=test_size, random_state=42, shuffle=False
+        )
+        
+        print(f"Обучающая выборка: {X_train.shape[0]} примеров")
+        print(f"Тестовая выборка: {X_test.shape[0]} примеров")
+        
+        # Обучение модели
+        self.model.fit(X_train, y_train)
+        self.is_trained = True
+        
+        # Прогнозирование на тестовой выборке
+        y_pred = self.model.predict(X_test)
+        
+        # Расчет метрик качества
+        mse = mean_squared_error(y_test, y_pred)
+        rmse = np.sqrt(mse)
+        r2 = r2_score(y_test, y_pred)
+        
+        # Сохранение истории обучения
+        self.training_history = {
+            'mse': mse,
+            'rmse': rmse,
+            'r2': r2,
+            'train_size': X_train.shape[0],
+            'test_size': X_test.shape[0]
+        }
+        
+        # Вывод результатов обучения
+        print("\n--- Результаты обучения ---")
+        print(f"Среднеквадратичная ошибка (MSE): {mse:.2f}")
+        print(f"Среднеквадратичная ошибка (RMSE): {rmse:.2f}")
+        print(f"Коэффициент детерминации (R²): {r2:.4f}")
+        
+        return X_test, y_test, y_pred
+    
+    def forecast(self, initial_data, steps=24):
+        """
+        Прогнозирование трафика на несколько шагов вперед
+        
+        Parameters:
+        initial_data (array): начальные данные для прогноза
+        steps (int): количество шагов прогнозирования
+        
+        Returns:
+        array: прогнозируемые значения трафика
+        """
+        if not self.is_trained:
+            raise ValueError("Модель не обучена. Сначала вызовите метод train().")
+        
+        forecast_values = []
+        current_window = initial_data.copy()
+        
+        print(f"\n=== Прогнозирование на {steps} шагов вперед ===")
+        
+        for step in range(steps):
+            # Прогноз на следующий шаг
+            next_value = self.model.predict(current_window.reshape(1, -1))[0]
+            forecast_values.append(next_value)
+            
+            # Обновление окна для следующего прогноза
+            current_window = np.roll(current_window, -1)
+            current_window[-1] = next_value
+            
+            if (step + 1) % 6 == 0:
+                print(f"Шаг {step + 1}: {next_value:.1f} автомобилей/час")
+        
+        return np.array(forecast_values)
+    
+    def visualize_results(self, traffic, forecast, forecast_start, save_path=None):
+        """
+        Визуализация исходных данных и прогноза
+        
+        Parameters:
+        traffic (array): исторические данные трафика
+        forecast (array): прогнозируемые значения
+        forecast_start (int): индекс начала прогноза
+        save_path (str): путь для сохранения графика
+        """
+        plt.figure(figsize=(15, 8))
+        
+        # Настройка стиля графика
+        plt.style.use('seaborn-v0_8')
+        colors = ['#2E86AB', '#A23B72', '#F18F01']
+        
+        # Построение исторических данных
+        plt.plot(range(len(traffic)), traffic, 
+                label='Исторические данные', color=colors[0], linewidth=1.5, alpha=0.8)
+        
+        # Построение прогноза
+        forecast_x = range(forecast_start, forecast_start + len(forecast))
+        plt.plot(forecast_x, forecast, 
+                label='Прогноз', color=colors[1], linewidth=2.5, marker='o', markersize=4)
+        
+        # Вертикальная линия начала прогноза
+        plt.axvline(x=forecast_start, color=colors[2], linestyle='--', 
+                   linewidth=2, alpha=0.7, label='Начало прогноза')
+        
+        # Область доверительного интервала (упрощенная)
+        confidence_upper = forecast * 1.1
+        confidence_lower = forecast * 0.9
+        plt.fill_between(forecast_x, confidence_lower, confidence_upper, 
+                        color=colors[1], alpha=0.2, label='Доверительный интервал')
+        
+        # Настройка оформления графика
+        plt.xlabel('Время (часы)', fontsize=12, fontweight='bold')
+        plt.ylabel('Уровень трафика (автомобилей/час)', fontsize=12, fontweight='bold')
+        plt.title('Прогнозирование дорожного трафика с использованием линейной регрессии', 
+                 fontsize=14, fontweight='bold', pad=20)
+        
+        plt.legend(fontsize=10)
+        plt.grid(True, alpha=0.3)
+        plt.tight_layout()
+        
+        # Сохранение графика
+        if save_path:
+            plt.savefig(save_path, dpi=300, bbox_inches='tight')
+            print(f"График сохранен: {save_path}")
+        
+        plt.show()
+    
+    def get_model_coefficients(self):
+        """
+        Получение коэффициентов обученной модели
+        
+        Returns:
+        array: коэффициенты линейной регрессии
+        """
+        if not self.is_trained:
+            raise ValueError("Модель не обучена.")
+        
+        return self.model.coef_
+
+# Демонстрация работы системы
+def main():
+    """
+    Основная функция демонстрации работы системы прогнозирования
+    """
+    print("=" * 60)
+    print("СИСТЕМА ПРОГНОЗИРОВАНИЯ ДОРОЖНОГО ТРАФИКА")
+    print("Версия 1.0 | Разработчик: Турбина А.В.")
+    print("=" * 60)
+    
+    # Создание и обучение модели
+    forecaster = TrafficForecaster()
+    
+    try:
+        # Обучение модели
+        X_test, y_test, y_pred = forecaster.train(test_size=0.15, window_size=10)
+        
+        # Генерация демонстрационных данных
+        dates, traffic = forecaster.generate_synthetic_traffic_data(500)
+        
+        # Прогнозирование на 24 часа вперед
+        initial_window = traffic[-10:]  # Последние 10 значений
+        forecast = forecaster.forecast(initial_window, steps=24)
+        
+        # Визуализация результатов
+        forecaster.visualize_results(
+            traffic, forecast, 
+            forecast_start=len(traffic),
+            save_path='traffic_forecast.png'
+        )
+        
+        # Вывод дополнительной информации
+        coefficients = forecaster.get_model_coefficients()
+        print(f"\n--- Анализ модели ---")
+        print(f"Количество коэффициентов: {len(coefficients)}")
+        print(f"Важность последних значений: {coefficients[-1]:.4f}")
+        
+        # Сводка по прогнозу
+        print(f"\n--- Сводка прогноза ---")
+        print(f"Средний прогнозируемый трафик: {np.mean(forecast):.1f} авт./час")
+        print(f"Максимальный трафик: {np.max(forecast):.1f} авт./час")
+        print(f"Минимальный трафик: {np.min(forecast):.1f} авт./час")
+        
+    except Exception as e:
+        print(f"Ошибка при выполнении: {e}")
+        return 1
+    
+    print("\n" + "=" * 60)
+    print("ВЫПОЛНЕНИЕ ЗАВЕРШЕНО УСПЕШНО")
+    print("=" * 60)
+    return 0
+
+if __name__ == "__main__":
+    main()
